@@ -1,37 +1,63 @@
-*UNDER CONSTRUCTION* This is a fork of the amazing [xanderstrike/goplaxt](https://github.com/xanderstrike/goplaxt) to translate its functionality to [AniList](https://anilist.co/).
+# aniplaxt
 
-# AniPlaxt
+Receives [Plex webhooks](https://support.plex.tv/articles/115002267687-webhooks/) and records what you watched on [AniList](https://anilist.co). Plex pushes each watch as it happens, so there is no library scan and a watch costs two AniList requests.
 
-Plex provides webhook integration for all Plex Pass subscribers, and users of their servers. A webhook is a request that the Plex application sends to third party services when a user takes an action, such as watching a movie or episode.
+Shows are matched with [PlexAniSync custom mappings](https://github.com/RickDB/PlexAniSync-Custom-Mappings), the same files PlexAniSync reads.
 
-You can ask Plex to send these webhooks to this tool, which will then log those plays in your AniList account.
+## Install
 
-To start scrobbling today, head to [aniplaxt.natwelch.com](https://aniplaxt.natwelch.com) and enter your Plex username!
+```yaml
+services:
+  aniplaxt:
+    image: ghcr.io/icco/aniplaxt:main
+    restart: unless-stopped
+    ports:
+      - 8080:8080
+    environment:
+      - WEBHOOK_SECRET=some-long-random-string
+      - ANILIST_TOKENS=alice=eyJ...,bob=eyJ...
+    volumes:
+      - ./mappings:/config:ro
+      - aniplaxt-data:/data
+volumes:
+  aniplaxt-data:
+```
 
-It's as easy as can be!
+Then add `http://<host>:8080/webhook/<WEBHOOK_SECRET>` under Plex Web > Account > Webhooks. Webhooks need Plex Pass on the server owner's account.
 
-If you experience any problems or have any suggestions, please don't hesitate to create an issue on this repo.
+## Configuration
 
-### Deploying For Yourself
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `WEBHOOK_SECRET` | required | Last path segment of the webhook URL. |
+| `ANILIST_TOKENS` | required | Comma-separated `plexuser=token` pairs. Events from other Plex accounts are ignored. |
+| `MAPPINGS_FILE` | `/config/custom_mappings.yaml` | PlexAniSync mapping file. Reloaded when it changes. |
+| `CACHE_FILE` | `/data/search-cache.json` | Where title search results are kept. |
+| `PLEX_URL`, `PLEX_TOKEN` | unset | Plex server address and token, see below. |
+| `PORT` | `8080` | Listen port. |
 
-TODO: We don't currently support this. If you'd like to, feel free, as this code is MIT licensed. I'd love a PR with updated description on how to.
+Get an AniList token from the [implicit grant](https://docs.anilist.co/guide/auth/implicit) of an API client you created under AniList Settings > Developer. Tokens last a year, and aniplaxt warns at startup when one is within 30 days of expiring.
 
-### Contributing
+Mount the directory that holds the mapping file, not the file itself, so a regenerated file is seen.
 
-Please do! I accept any and all PRs.
+## What it does
 
-### Security PSA
+- `media.scrobble` (Plex sends it at 90% watched) sets the entry's progress to that episode and its status to `CURRENT`, or `COMPLETED` on the last episode of a finished show. Progress is never lowered, a completed entry is left alone, and a rewatch stays `REPEATING`.
+- `media.rate` on a movie, season, or show sets the score of the matching entries already on your list.
+- Everything else, including specials (season 0), is ignored.
 
-You should know that by using the instance I host, I perminantly retain your
-Plex username, and an API key that allows me to add plays to your AniList
-account (but not your username). Also, I log the title and year of films you
-watch and the title, season, and episode of shows you watch. These logs are
-temporary and are rotated every 24 hours with older logs perminantly deleted.
+## Matching
 
-I promise to Do No Harm with this information. It will never leave my server,
-and I won't look at it unless I'm troubleshooting bugs. Frankly, I couldn't
-care less. However, I believe it's important to disclose my access to your
-information. If you are not comfortable sharing I encourage you to host the
-application on your own hardware.
+1. The mapping file, by Plex `guid` and then by title or synonym. `season`, `anilist-id`, and `start` mean what they do in PlexAniSync, and `remote-urls` is not followed.
+2. Otherwise one AniList title search. A result counts only when a title or synonym matches exactly, ignoring case and punctuation, and it was airing when the episode aired. The answer, including "not anime", is cached, and a miss is retried after a week.
 
-[I have never been served with any government requests for data](https://en.wikipedia.org/wiki/Warrant_canary).
+When several Plex seasons map to one AniList entry and the later ones have no `start`, such as Dragon Ball Z, aniplaxt needs each season's episode count and asks Plex for it. Set `PLEX_URL` and `PLEX_TOKEN` for those shows; without them such a watch is logged as an error and skipped.
+
+## Development
+
+```sh
+go test ./...
+golangci-lint run
+```
+
+Docs: <https://pkg.go.dev/go.icco.me/aniplaxt>
