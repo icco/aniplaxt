@@ -110,6 +110,9 @@ func (c *Client) SeasonCounts(ctx context.Context, showRatingKey string) (map[in
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-Plex-Token", c.Token)
+	// Without an explicit size Plex may return only the first page of seasons.
+	req.Header.Set("X-Plex-Container-Start", "0")
+	req.Header.Set("X-Plex-Container-Size", "1000")
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {

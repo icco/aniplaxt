@@ -76,7 +76,7 @@ func TestAirYearFallsBackToYear(t *testing.T) {
 
 func TestSeasonCounts(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/library/metadata/42/children" || r.Header.Get("X-Plex-Token") != "tok" {
+		if r.URL.Path != "/library/metadata/42/children" || r.Header.Get("X-Plex-Token") != "tok" || r.Header.Get("X-Plex-Container-Size") == "" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
