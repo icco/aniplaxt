@@ -21,9 +21,9 @@ type AniList interface {
 	Save(ctx context.Context, token string, u anilist.Update) error
 }
 
-// SeasonCounter reports how many episodes each season of a Plex show has.
-type SeasonCounter interface {
-	SeasonCounts(ctx context.Context, showRatingKey string) (map[int]int, error)
+// SeasonLister reports the size and numbering of each season of a Plex show.
+type SeasonLister interface {
+	Seasons(ctx context.Context, showRatingKey string) (map[int]mapping.SeasonInfo, error)
 }
 
 // Syncer applies Plex watch and rating events to AniList.
@@ -39,8 +39,8 @@ type Syncer struct {
 	// Tokens maps a lowercase Plex account name to an AniList token.
 	Tokens map[string]string
 	// Plex is optional and is only needed for shows whose seasons share one
-	// AniList entry without a start.
-	Plex SeasonCounter
+	// AniList entry.
+	Plex SeasonLister
 }
 
 // item is the show season or movie an event is about.
@@ -124,19 +124,21 @@ func progress(m *anilist.Media, watched int) (*anilist.Update, string) {
 		watched = m.Episodes
 	}
 	status := anilist.StatusCurrent
-	if e := m.Entry; e != nil {
-		if e.Status == anilist.StatusCompleted {
-			return nil, "already completed"
-		}
-		if watched <= e.Progress {
-			return nil, "anilist is not behind"
-		}
-		if e.Status == anilist.StatusRepeating {
-			status = anilist.StatusRepeating
-		}
+	if m.Entry != nil && m.Entry.Status == anilist.StatusRepeating {
+		status = anilist.StatusRepeating
 	}
 	if m.Episodes > 0 && watched >= m.Episodes && m.Status == anilist.MediaFinished {
 		status = anilist.StatusCompleted
+	}
+	if e := m.Entry; e != nil {
+		switch {
+		case e.Status == anilist.StatusCompleted:
+			return nil, "already completed"
+		case watched < e.Progress:
+			return nil, "anilist is ahead"
+		case watched == e.Progress && status != anilist.StatusCompleted:
+			return nil, "anilist is up to date"
+		}
 	}
 	return &anilist.Update{MediaID: m.ID, Progress: watched, Status: status}, ""
 }
@@ -153,9 +155,12 @@ func (s *Syncer) rate(ctx context.Context, token string, e *plex.Event) error {
 	case "movie":
 		it = item{guid: md.GUID, title: md.Title, season: 1, episode: 1, airYear: md.AirYear(), movie: true}
 	case "season":
-		it = item{guid: md.ParentGUID, title: md.ParentTitle, season: md.Index, episode: 1}
+		if md.Index < 1 {
+			return nil
+		}
+		it = item{guid: md.ParentGUID, title: md.ParentTitle, season: md.Index, episode: 1, airYear: md.AirYear()}
 	case "show":
-		it = item{guid: md.GUID, title: md.Title, episode: 1}
+		it = item{guid: md.GUID, title: md.Title, episode: 1, airYear: md.AirYear()}
 	default:
 		return nil
 	}
@@ -219,16 +224,16 @@ func (s *Syncer) resolve(ctx context.Context, it item) (mapping.Target, error) {
 		return mapping.Target{}, err
 	}
 	if seasons, ok := table.Seasons(it.guid, it.title); ok && len(mapping.IDs(seasons, it.season)) > 0 {
-		var counts map[int]int
-		if mapping.NeedsCounts(seasons, it.season, it.episode) {
+		var info map[int]mapping.SeasonInfo
+		if mapping.NeedsSeasons(seasons, it.season, it.episode) {
 			if s.Plex == nil {
-				return mapping.Target{}, errors.New("mapping spans seasons without a start, set PLEX_URL and PLEX_TOKEN to resolve it")
+				return mapping.Target{}, errors.New("mapping puts several seasons on one entry, set PLEX_URL and PLEX_TOKEN to resolve it")
 			}
-			if counts, err = s.Plex.SeasonCounts(ctx, it.showKey); err != nil {
+			if info, err = s.Plex.Seasons(ctx, it.showKey); err != nil {
 				return mapping.Target{}, err
 			}
 		}
-		target, ok := mapping.Resolve(seasons, it.season, it.episode, counts)
+		target, ok := mapping.Resolve(seasons, it.season, it.episode, info)
 		if !ok {
 			return mapping.Target{}, errors.New("mapping does not cover this episode")
 		}

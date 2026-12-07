@@ -48,10 +48,10 @@ Mount the directory that holds the mapping file, not the file itself, so a regen
 
 ## Matching
 
-1. The mapping file, by Plex `guid` and then by title or synonym. `season`, `anilist-id`, and `start` mean what they do in PlexAniSync, and `remote-urls` is not followed.
+1. The mapping file. An entry with a `guid` matches that Plex item only, and an entry without one matches by title or synonym. `season`, `anilist-id`, and `start` mean what they do in PlexAniSync, and `remote-urls` is not followed.
 2. Otherwise one AniList title search. A result counts only when a title or synonym matches exactly, ignoring case and punctuation, and it was airing when the episode aired. The answer, including "not anime", is cached, and a miss is retried after a week.
 
-When several Plex seasons map to one AniList entry and the later ones have no `start`, such as Dragon Ball Z, aniplaxt needs each season's episode count and asks Plex for it. Set `PLEX_URL` and `PLEX_TOKEN` for those shows; without them such a watch is logged as an error and skipped.
+When several Plex seasons map to one AniList entry, such as Dragon Ball Z, the episode number on AniList depends on how many episodes the earlier seasons have and whether Plex restarts numbering each season, so aniplaxt asks Plex. Set `PLEX_URL` and `PLEX_TOKEN` for those shows; without them such a watch is logged as an error and skipped.
 
 ## Development
 

@@ -7,7 +7,10 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
+
+	"go.icco.me/aniplaxt/mapping"
 )
 
 const payload = `{
@@ -74,46 +77,49 @@ func TestAirYearFallsBackToYear(t *testing.T) {
 	}
 }
 
-func TestSeasonCounts(t *testing.T) {
+func TestSeasons(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/library/metadata/42/children" || r.Header.Get("X-Plex-Token") != "tok" || r.Header.Get("X-Plex-Container-Size") == "" {
+		if r.URL.Path != "/library/metadata/42/allLeaves" || r.Header.Get("X-Plex-Token") != "tok" || r.Header.Get("X-Plex-Container-Size") == "" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[{"index":1,"leafCount":39},{"index":2,"leafCount":35}]}}`))
+		_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[
+			{"parentIndex":1,"index":2},{"parentIndex":1,"index":1},{"parentIndex":1,"index":3},
+			{"parentIndex":2,"index":5},{"parentIndex":2,"index":4}]}}`))
 	}))
 	defer srv.Close()
 
 	c := &Client{BaseURL: srv.URL + "/", Token: "tok", HTTP: srv.Client()}
-	got, err := c.SeasonCounts(context.Background(), "42")
+	got, err := c.Seasons(context.Background(), "42")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got[1] != 39 || got[2] != 35 {
-		t.Errorf("counts = %v", got)
+	want := map[int]mapping.SeasonInfo{1: {Count: 3, First: 1}, 2: {Count: 2, First: 4}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("seasons = %v, want %v", got, want)
 	}
 
 	c.Token = "wrong"
-	if _, err := c.SeasonCounts(context.Background(), "42"); err == nil {
+	if _, err := c.Seasons(context.Background(), "42"); err == nil {
 		t.Error("a rejected token should be an error")
 	}
 }
 
-func TestSeasonCountsErrors(t *testing.T) {
+func TestSeasonsErrors(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("<xml/>"))
 	}))
 	defer srv.Close()
 	c := &Client{BaseURL: srv.URL, HTTP: srv.Client()}
-	if _, err := c.SeasonCounts(context.Background(), "1"); err == nil {
+	if _, err := c.Seasons(context.Background(), "1"); err == nil {
 		t.Error("a non-JSON body should be an error")
 	}
 	c.BaseURL = "http://127.0.0.1:1"
-	if _, err := c.SeasonCounts(context.Background(), "1"); err == nil {
+	if _, err := c.Seasons(context.Background(), "1"); err == nil {
 		t.Error("an unreachable server should be an error")
 	}
 	c.BaseURL = "://bad"
-	if _, err := c.SeasonCounts(context.Background(), "1"); err == nil {
+	if _, err := c.Seasons(context.Background(), "1"); err == nil {
 		t.Error("a bad URL should be an error")
 	}
 }

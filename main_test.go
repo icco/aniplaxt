@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -173,8 +174,9 @@ func post(t *testing.T, h http.Handler, path, field, value string) *httptest.Res
 }
 
 func TestRouter(t *testing.T) {
+	core, logs := observer.New(zap.InfoLevel)
 	queue := make(chan *plex.Event, 1)
-	h := router(zap.NewNop().Sugar(), "s3cret", queue)
+	h := router(zap.New(core).Sugar(), "s3cret", queue)
 	scrobble := `{"event":"media.scrobble","Account":{"title":"alice"},"Metadata":{"type":"episode"}}`
 
 	rec := httptest.NewRecorder()
@@ -189,6 +191,7 @@ func TestRouter(t *testing.T) {
 		want               int
 	}{
 		{"wrong secret", "/webhook/nope", "payload", scrobble, http.StatusNotFound},
+		{"no secret", "/webhook", "payload", scrobble, http.StatusNotFound},
 		{"no payload", "/webhook/s3cret", "other", "x", http.StatusBadRequest},
 		{"other event", "/webhook/s3cret", "payload", `{"event":"media.play"}`, http.StatusOK},
 		{"queued", "/webhook/s3cret", "payload", scrobble, http.StatusAccepted},
@@ -204,6 +207,13 @@ func TestRouter(t *testing.T) {
 	if e := <-queue; e.Account.Title != "alice" {
 		t.Errorf("queued event = %+v", e)
 	}
+	for _, e := range logs.All() {
+		for k, v := range e.ContextMap() {
+			if s, ok := v.(string); ok && strings.Contains(s, "s3cret") {
+				t.Errorf("log field %s leaks the secret: %q", k, s)
+			}
+		}
+	}
 }
 
 type recorder struct {
@@ -218,15 +228,22 @@ func (r *recorder) Handle(_ context.Context, e *plex.Event) error {
 	return nil
 }
 
-func TestWorker(t *testing.T) {
+func TestWorkerDrainsQueueWhenStopping(t *testing.T) {
 	core, logs := observer.New(zap.ErrorLevel)
 	queue := make(chan *plex.Event, 2)
+	stopping := make(chan struct{})
+	rec := &recorder{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		worker(context.Background(), zap.New(core).Sugar(), rec, queue, stopping)
+	}()
+
 	queue <- &plex.Event{Event: "fail"}
 	queue <- &plex.Event{Event: plex.EventScrobble}
-	close(queue)
+	close(stopping)
+	<-done
 
-	rec := &recorder{}
-	worker(context.Background(), zap.New(core).Sugar(), rec, queue)
 	if len(rec.seen) != 2 {
 		t.Errorf("handled %v, want both events", rec.seen)
 	}

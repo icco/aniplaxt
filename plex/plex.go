@@ -1,4 +1,4 @@
-// Package plex parses Plex webhook payloads and reads season sizes from a Plex
+// Package plex parses Plex webhook payloads and reads a show's seasons from a Plex
 // Media Server.
 package plex
 
@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"go.icco.me/aniplaxt/mapping"
 )
 
 // Webhook event names this service acts on.
@@ -91,45 +93,50 @@ type Client struct {
 	HTTP *http.Client
 }
 
-type children struct {
+type leaves struct {
 	MediaContainer struct {
 		Metadata []struct {
-			Index     int `json:"index"`
-			LeafCount int `json:"leafCount"`
+			Index       int `json:"index"`
+			ParentIndex int `json:"parentIndex"`
 		} `json:"Metadata"`
 	} `json:"MediaContainer"`
 }
 
-// SeasonCounts returns the number of episodes in each season of the show with
-// the given rating key, keyed by season number.
-func (c *Client) SeasonCounts(ctx context.Context, showRatingKey string) (map[int]int, error) {
-	u := strings.TrimRight(c.BaseURL, "/") + "/library/metadata/" + url.PathEscape(showRatingKey) + "/children"
+// Seasons returns the size and first episode number of each season of the
+// show with the given rating key, keyed by season number.
+func (c *Client) Seasons(ctx context.Context, showRatingKey string) (map[int]mapping.SeasonInfo, error) {
+	u := strings.TrimRight(c.BaseURL, "/") + "/library/metadata/" + url.PathEscape(showRatingKey) + "/allLeaves"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, fmt.Errorf("build plex request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-Plex-Token", c.Token)
-	// Without an explicit size Plex may return only the first page of seasons.
+	// Without an explicit size Plex may return only the first page.
 	req.Header.Set("X-Plex-Container-Start", "0")
-	req.Header.Set("X-Plex-Container-Size", "1000")
+	req.Header.Set("X-Plex-Container-Size", "10000")
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("plex seasons: %w", err)
+		return nil, fmt.Errorf("plex episodes: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("plex seasons: unexpected status %s", resp.Status)
+		return nil, fmt.Errorf("plex episodes: unexpected status %s", resp.Status)
 	}
 
-	var body children
+	var body leaves
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return nil, fmt.Errorf("decode plex seasons: %w", err)
+		return nil, fmt.Errorf("decode plex episodes: %w", err)
 	}
-	counts := map[int]int{}
-	for _, s := range body.MediaContainer.Metadata {
-		counts[s.Index] = s.LeafCount
+	seasons := map[int]mapping.SeasonInfo{}
+	for _, e := range body.MediaContainer.Metadata {
+		s := seasons[e.ParentIndex]
+		if s.Count == 0 || e.Index < s.First {
+			s.First = e.Index
+		}
+		s.Count++
+		seasons[e.ParentIndex] = s
 	}
-	return counts, nil
+	return seasons, nil
 }

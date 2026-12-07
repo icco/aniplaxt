@@ -75,12 +75,12 @@ func (f *fakeAniList) Save(_ context.Context, _ string, u anilist.Update) error 
 }
 
 type fakePlex struct {
-	counts map[int]int
-	err    error
+	seasons map[int]mapping.SeasonInfo
+	err     error
 }
 
-func (f fakePlex) SeasonCounts(context.Context, string) (map[int]int, error) {
-	return f.counts, f.err
+func (f fakePlex) Seasons(context.Context, string) (map[int]mapping.SeasonInfo, error) {
+	return f.seasons, f.err
 }
 
 func newSyncer(t *testing.T, al *fakeAniList) *Syncer {
@@ -154,6 +154,7 @@ func TestProgress(t *testing.T) {
 		{"past the end is clamped", finished(nil), 15, &anilist.Update{MediaID: 1, Progress: 12, Status: anilist.StatusCompleted}},
 		{"never lowers progress", finished(&anilist.Entry{Progress: 8, Status: anilist.StatusCurrent}), 3, nil},
 		{"same progress", finished(&anilist.Entry{Progress: 8, Status: anilist.StatusCurrent}), 8, nil},
+		{"finished after the last episode was synced", finished(&anilist.Entry{Progress: 12, Status: anilist.StatusCurrent}), 12, &anilist.Update{MediaID: 1, Progress: 12, Status: anilist.StatusCompleted}},
 		{"completed is left alone", finished(&anilist.Entry{Progress: 12, Status: anilist.StatusCompleted}), 5, nil},
 		{"rewatch stays repeating", finished(&anilist.Entry{Progress: 2, Status: anilist.StatusRepeating}), 3, &anilist.Update{MediaID: 1, Progress: 3, Status: anilist.StatusRepeating}},
 		{"paused becomes current", finished(&anilist.Entry{Progress: 2, Status: "PAUSED"}), 3, &anilist.Update{MediaID: 1, Progress: 3, Status: anilist.StatusCurrent}},
@@ -269,16 +270,16 @@ func TestScrobbleSharedEntry(t *testing.T) {
 		t.Error("a Plex failure should be an error")
 	}
 
-	s.Plex = fakePlex{counts: map[int]int{1: 39}}
+	s.Plex = fakePlex{seasons: map[int]mapping.SeasonInfo{1: {Count: 39, First: 1}, 2: {Count: 35, First: 1}}}
 	handle(t, s, e)
 	want := []anilist.Update{{MediaID: 813, Progress: 42, Status: anilist.StatusCurrent}}
 	if !reflect.DeepEqual(al.saves, want) {
 		t.Errorf("saves = %+v, want %+v", al.saves, want)
 	}
 
-	s.Plex = fakePlex{counts: map[int]int{}}
+	s.Plex = fakePlex{seasons: map[int]mapping.SeasonInfo{}}
 	if err := s.Handle(context.Background(), e); err == nil {
-		t.Error("missing season counts should be an error")
+		t.Error("missing season info should be an error")
 	}
 }
 
@@ -332,6 +333,7 @@ func TestRate(t *testing.T) {
 	handle(t, s, rating("season", plex.Metadata{ParentGUID: "plex://show/bbbbbbbbbbbbbbbbbbbbbbbb", ParentTitle: "Dragon Ball Z", Index: 2, UserRating: 6}))
 	handle(t, s, rating("episode", plex.Metadata{GrandparentTitle: "86 EIGHTY-SIX", UserRating: 9}))
 	handle(t, s, rating("show", plex.Metadata{GUID: "plex://show/5e7362fb4a62f90040e89827", UserRating: -1}))
+	handle(t, s, rating("season", plex.Metadata{ParentGUID: "plex://show/5e7362fb4a62f90040e89827", ParentTitle: "86 EIGHTY-SIX", Index: 0, UserRating: 2}))
 
 	want := []anilist.Update{{MediaID: 116589, Score: 85}, {MediaID: 20954, Score: 100}}
 	if !reflect.DeepEqual(al.saves, want) {
@@ -504,5 +506,20 @@ func TestSearchSurvivesCacheWriteFailure(t *testing.T) {
 	handle(t, s, e)
 	if len(al.saves) != 1 || al.saves[0].MediaID != 21 {
 		t.Errorf("saves = %+v", al.saves)
+	}
+}
+
+func TestRateUsesAirYear(t *testing.T) {
+	al := &fakeAniList{
+		results: []anilist.Media{
+			{ID: 120, Format: "TV", Year: 2001, EndYear: 2001, Titles: []string{"Fruits Basket"}},
+			{ID: 105334, Format: "TV", Year: 2019, EndYear: 2019, Titles: []string{"Fruits Basket"}},
+		},
+		media: map[int]*anilist.Media{120: {ID: 120, Entry: &anilist.Entry{Progress: 26}}},
+	}
+	s := newSyncer(t, al)
+	handle(t, s, rating("show", plex.Metadata{GUID: "plex://show/eeeeeeeeeeeeeeeeeeeeeeee", Title: "Fruits Basket", Year: 2001, UserRating: 8}))
+	if want := []anilist.Update{{MediaID: 120, Score: 80}}; !reflect.DeepEqual(al.saves, want) {
+		t.Errorf("saves = %+v, want %+v", al.saves, want)
 	}
 }

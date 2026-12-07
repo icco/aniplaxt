@@ -32,6 +32,8 @@ const (
 	// jobTimeout leaves room to wait out AniList rate limits.
 	jobTimeout = 5 * time.Minute
 	queueSize  = 256
+	// drainTimeout is how long shutdown waits for queued events to sync.
+	drainTimeout = 20 * time.Second
 )
 
 type config struct {
@@ -180,27 +182,67 @@ type handler interface {
 }
 
 // worker applies events one at a time so AniList sees a slow, steady client.
-func worker(ctx context.Context, log *zap.SugaredLogger, h handler, queue <-chan *plex.Event) {
-	for e := range queue {
+// Once stopping is closed it finishes what is queued and returns.
+func worker(ctx context.Context, log *zap.SugaredLogger, h handler, queue <-chan *plex.Event, stopping <-chan struct{}) {
+	handle := func(e *plex.Event) {
 		jobCtx, cancel := context.WithTimeout(ctx, jobTimeout)
+		defer cancel()
 		if err := h.Handle(jobCtx, e); err != nil {
 			log.Errorw("could not sync event", "event", e.Event, "account", e.Account.Title, zap.Error(err))
 		}
-		cancel()
+	}
+	for {
+		select {
+		case e := <-queue:
+			handle(e)
+		case <-stopping:
+			for {
+				select {
+				case e := <-queue:
+					handle(e)
+				default:
+					return
+				}
+			}
+		}
+	}
+}
+
+type authorized struct{}
+
+// hideSecret checks the secret in a webhook path and takes it out of the
+// request, so that nothing downstream can log it.
+func hideSecret(secret string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got, ok := strings.CutPrefix(r.URL.Path, "/webhook/")
+			if !ok {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if subtle.ConstantTimeCompare([]byte(got), []byte(secret)) != 1 {
+				http.Error(w, "not found", http.StatusNotFound)
+				return
+			}
+			r = r.Clone(context.WithValue(r.Context(), authorized{}, true))
+			r.URL.Path, r.URL.RawPath, r.RequestURI = "/webhook", "", "/webhook"
+			next.ServeHTTP(w, r)
+		})
 	}
 }
 
 func router(log *zap.SugaredLogger, secret string, queue chan<- *plex.Event) http.Handler {
 	r := chi.NewRouter()
+	r.Use(hideSecret(secret))
 	r.Use(logging.Middleware(log.Desugar()))
 
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		render.JSON(log, w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
-	r.Post("/webhook/{secret}", func(w http.ResponseWriter, req *http.Request) {
+	r.Post("/webhook", func(w http.ResponseWriter, req *http.Request) {
 		l := logging.FromContext(req.Context())
-		if subtle.ConstantTimeCompare([]byte(chi.URLParam(req, "secret")), []byte(secret)) != 1 {
+		if req.Context().Value(authorized{}) == nil {
 			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
@@ -260,10 +302,13 @@ func run() error {
 	defer stop()
 
 	queue := make(chan *plex.Event, queueSize)
+	stopping := make(chan struct{})
+	workCtx, cancelWork := context.WithCancel(context.Background())
+	defer cancelWork()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		worker(ctx, log, s, queue)
+		worker(workCtx, log, s, queue, stopping)
 	}()
 
 	srv := &http.Server{
@@ -274,15 +319,19 @@ func run() error {
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+	serveErr := make(chan error, 1)
 	go func() {
 		log.Infow("http server starting", "addr", srv.Addr, "accounts", len(cfg.tokens))
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Errorw("http server", zap.Error(err))
-			stop()
+			serveErr <- err
 		}
 	}()
 
-	<-ctx.Done()
+	select {
+	case err := <-serveErr:
+		return fmt.Errorf("http server: %w", err)
+	case <-ctx.Done():
+	}
 	log.Info("shutting down")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -290,7 +339,14 @@ func run() error {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Errorw("http shutdown", zap.Error(err))
 	}
-	close(queue)
-	<-done
+
+	close(stopping)
+	select {
+	case <-done:
+	case <-time.After(drainTimeout):
+		log.Warn("giving up on queued events")
+		cancelWork()
+		<-done
+	}
 	return nil
 }

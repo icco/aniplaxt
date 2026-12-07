@@ -60,22 +60,32 @@ func load(t *testing.T) *Table {
 
 func TestResolve(t *testing.T) {
 	table := load(t)
+	const (
+		eightySix = "plex://show/5e7362fb4a62f90040e89827"
+		grayMan   = "plex://show/aaaaaaaaaaaaaaaaaaaaaaaa"
+		dbz       = "plex://show/bbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	relative := map[int]SeasonInfo{1: {Count: 39, First: 1}, 2: {Count: 52, First: 1}, 3: {Count: 30, First: 1}}
+	absolute := map[int]SeasonInfo{1: {Count: 39, First: 1}, 2: {Count: 52, First: 40}}
 	tests := []struct {
 		name            string
 		guid, title     string
 		season, episode int
-		counts          map[int]int
+		info            map[int]SeasonInfo
 		want            Target
 		ok              bool
 	}{
-		{"first cour", "plex://show/5e7362fb4a62f90040e89827", "", 1, 11, nil, Target{116589, 11}, true},
-		{"second cour", "plex://show/5e7362fb4a62f90040e89827", "", 1, 14, nil, Target{131586, 3}, true},
-		{"unmapped season", "plex://show/5e7362fb4a62f90040e89827", "", 2, 1, nil, Target{}, false},
-		{"continuation numbered from one", "plex://show/aaaaaaaaaaaaaaaaaaaaaaaa", "", 2, 5, nil, Target{1482, 56}, true},
-		{"continuation numbered absolutely", "plex://show/aaaaaaaaaaaaaaaaaaaaaaaa", "", 2, 60, nil, Target{1482, 60}, true},
-		{"shared entry adds earlier seasons", "", "dragon ball z", 3, 2, map[int]int{1: 39, 2: 35}, Target{813, 76}, true},
-		{"shared entry numbered absolutely", "", "Dragon Ball Z", 2, 45, map[int]int{1: 39}, Target{813, 45}, true},
-		{"shared entry without counts", "", "Dragon Ball Z", 2, 3, nil, Target{}, false},
+		{"first cour", eightySix, "", 1, 11, nil, Target{116589, 11}, true},
+		{"second cour", eightySix, "", 1, 14, nil, Target{131586, 3}, true},
+		{"unmapped season", eightySix, "", 2, 1, nil, Target{}, false},
+		{"continuation numbered from one", grayMan, "", 2, 5, relative, Target{1482, 56}, true},
+		{"continuation numbered from one, past its start", grayMan, "", 2, 52, relative, Target{1482, 103}, true},
+		{"continuation numbered absolutely", grayMan, "", 2, 60, absolute, Target{1482, 60}, true},
+		{"continuation without season info", grayMan, "", 2, 5, nil, Target{}, false},
+		{"shared entry adds earlier seasons", dbz, "", 3, 2, relative, Target{813, 93}, true},
+		{"shared entry past the earlier total", dbz, "", 2, 45, relative, Target{813, 84}, true},
+		{"shared entry numbered absolutely", dbz, "", 2, 45, absolute, Target{813, 45}, true},
+		{"shared entry missing an earlier season", dbz, "", 3, 2, map[int]SeasonInfo{3: {Count: 30, First: 1}}, Target{}, false},
 		{"movie spanning episodes", "plex://movie/5d77686c103a2d001f571373", "", 1, 1, nil, Target{1689, 3}, true},
 		{"start at zero", "", "fate ubw", 1, 1, nil, Target{19603, 2}, true},
 	}
@@ -85,7 +95,7 @@ func TestResolve(t *testing.T) {
 			if !found {
 				t.Fatal("entry not found")
 			}
-			got, ok := Resolve(seasons, tt.season, tt.episode, tt.counts)
+			got, ok := Resolve(seasons, tt.season, tt.episode, tt.info)
 			if ok != tt.ok || got != tt.want {
 				t.Errorf("Resolve = %+v, %v; want %+v, %v", got, ok, tt.want, tt.ok)
 			}
@@ -93,18 +103,25 @@ func TestResolve(t *testing.T) {
 	}
 }
 
-func TestNeedsCounts(t *testing.T) {
+func TestNeedsSeasons(t *testing.T) {
 	table := load(t)
-	dbz, _ := table.Seasons("", "Dragon Ball Z")
-	if !NeedsCounts(dbz, 2, 1) {
-		t.Error("season sharing an entry without a start should need counts")
+	dbz, _ := table.Seasons("plex://show/bbbbbbbbbbbbbbbbbbbbbbbb", "")
+	if !NeedsSeasons(dbz, 2, 1) {
+		t.Error("a season sharing an entry should need season info")
 	}
-	if NeedsCounts(dbz, 1, 1) {
-		t.Error("first season should not need counts")
+	if NeedsSeasons(dbz, 1, 1) {
+		t.Error("the first season should not need season info")
 	}
-	gray, _ := table.Seasons("", "D.Gray-man")
-	if NeedsCounts(gray, 2, 1) {
-		t.Error("season with a start should not need counts")
+	gray, _ := table.Seasons("plex://show/aaaaaaaaaaaaaaaaaaaaaaaa", "")
+	if !NeedsSeasons(gray, 2, 1) {
+		t.Error("a continuation with a start should need season info")
+	}
+}
+
+func TestGUIDEntriesIgnoreTitle(t *testing.T) {
+	table := load(t)
+	if _, ok := table.Seasons("plex://show/ffffffffffffffffffffffff", "Dragon Ball Z"); ok {
+		t.Error("an entry with a GUID should not match another show of the same title")
 	}
 }
 

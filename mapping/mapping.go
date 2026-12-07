@@ -52,8 +52,10 @@ func Load(path string) (*Table, error) {
 	return Parse(data)
 }
 
-// Parse builds a Table from mapping YAML. Later entries replace earlier ones
-// with the same GUID or title, as PlexAniSync does.
+// Parse builds a Table from mapping YAML. As in PlexAniSync, an entry with a
+// GUID matches by GUID only, an entry without one matches by title or synonym,
+// and a later entry replaces an earlier one, including a title-only entry
+// replacing a GUID entry of the same title.
 func Parse(data []byte) (*Table, error) {
 	var f file
 	if err := yaml.Unmarshal(data, &f); err != nil {
@@ -66,18 +68,20 @@ func Parse(data []byte) (*Table, error) {
 		if e.Title == "" || len(e.Seasons) == 0 {
 			return nil, fmt.Errorf("parse mappings: entry %q needs a title and seasons", e.Title)
 		}
-		if e.GUID != "" {
-			t.byGUID[e.GUID] = e.Seasons
-		}
 		for _, title := range append([]string{e.Title}, e.Synonyms...) {
 			key := strings.ToLower(title)
-			if old, ok := guidForTitle[key]; ok && e.GUID == "" {
-				delete(t.byGUID, old)
-			}
-			t.byTitle[key] = e.Seasons
 			if e.GUID != "" {
 				guidForTitle[key] = e.GUID
+				continue
 			}
+			if old, ok := guidForTitle[key]; ok {
+				delete(t.byGUID, old)
+				delete(guidForTitle, key)
+			}
+			t.byTitle[key] = e.Seasons
+		}
+		if e.GUID != "" {
+			t.byGUID[e.GUID] = e.Seasons
 		}
 	}
 	return t, nil
@@ -89,7 +93,7 @@ func (t *Table) Len() int {
 }
 
 // Seasons returns the mapped seasons for a show or movie, by GUID first and
-// then by title.
+// then by the titles of entries that have no GUID.
 func (t *Table) Seasons(guid, title string) ([]Season, bool) {
 	if s, ok := t.byGUID[guid]; ok && guid != "" {
 		return s, true
@@ -113,49 +117,57 @@ func IDs(seasons []Season, season int) []int {
 	return ids
 }
 
-// NeedsCounts reports whether resolving season needs the episode counts of
-// earlier seasons: its AniList entry also covers earlier seasons and the
-// mapping gives no start to place it.
-func NeedsCounts(seasons []Season, season, episode int) bool {
-	m, ok := pick(seasons, season, episode)
-	return ok && m.Start == nil && len(earlier(seasons, m)) > 0
+// SeasonInfo describes one Plex season of a show.
+type SeasonInfo struct {
+	// Count is the number of episodes in the season.
+	Count int
+	// First is the lowest episode number in the season. It is above one when
+	// Plex numbers episodes across seasons instead of restarting each season.
+	First int
 }
 
-// Resolve maps episode of season to an AniList entry. counts holds the number
-// of episodes in each Plex season and is only read when NeedsCounts is true.
-// It reports false when the mapping does not cover the episode.
-func Resolve(seasons []Season, season, episode int, counts map[int]int) (Target, bool) {
+// NeedsSeasons reports whether resolving an episode needs the show's Plex
+// seasons: its AniList entry also covers earlier seasons, so the episode's
+// place in the entry depends on how Plex numbers and sizes them.
+func NeedsSeasons(seasons []Season, season, episode int) bool {
+	m, ok := pick(seasons, season, episode)
+	return ok && len(earlier(seasons, m)) > 0
+}
+
+// Resolve maps episode of season to an AniList entry. info holds the show's
+// Plex seasons and is only read when NeedsSeasons is true. It reports false
+// when the mapping, or info, does not cover the episode.
+func Resolve(seasons []Season, season, episode int, info map[int]SeasonInfo) (Target, bool) {
 	m, ok := pick(seasons, season, episode)
 	if !ok {
 		return Target{}, false
 	}
 	before := earlier(seasons, m)
-
-	switch {
-	case len(before) == 0:
+	if len(before) == 0 {
 		return Target{m.AnilistID, episode - start(m) + 1}, true
-	case m.Start != nil:
-		// A start on a continuation season is the entry's episode number of
-		// the season's first episode. Plex may number the season from 1 or
-		// carry on from the previous season.
-		if episode >= *m.Start {
-			return Target{m.AnilistID, episode}, true
-		}
-		return Target{m.AnilistID, episode + *m.Start - 1}, true
-	default:
-		offset := 0
-		for _, s := range before {
-			n, known := counts[s]
-			if !known {
-				return Target{}, false
-			}
-			offset += n
-		}
-		if episode > offset {
-			return Target{m.AnilistID, episode}, true
-		}
-		return Target{m.AnilistID, offset + episode}, true
 	}
+
+	this, known := info[season]
+	if !known {
+		return Target{}, false
+	}
+	if this.First > 1 {
+		return Target{m.AnilistID, episode}, true
+	}
+	if m.Start != nil {
+		// A start on a continuation season is the entry's episode number of
+		// the season's first episode.
+		return Target{m.AnilistID, episode + *m.Start - 1}, true
+	}
+	offset := 0
+	for _, s := range before {
+		prev, known := info[s]
+		if !known {
+			return Target{}, false
+		}
+		offset += prev.Count
+	}
+	return Target{m.AnilistID, offset + episode}, true
 }
 
 func start(s Season) int {
