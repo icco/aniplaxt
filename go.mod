@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/go-chi/chi/v5 v5.5.0
-	go.icco.me/gutil v1.1.2
+	go.icco.me/gutil v1.1.3
 	go.uber.org/zap v1.28.0
 	go.yaml.in/yaml/v4 v4.0.0
 )
