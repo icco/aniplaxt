@@ -11,7 +11,7 @@ RUN go mod download
 COPY . .
 RUN go build -ldflags="-s -w" -o /server .
 
-FROM alpine:3.24
+FROM alpine:3.25
 
 LABEL org.opencontainers.image.source=https://github.com/icco/aniplaxt
 LABEL org.opencontainers.image.description="Plex webhooks to AniList"
